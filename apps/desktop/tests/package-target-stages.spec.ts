@@ -459,9 +459,9 @@ it.each([
     expect(zip![3].env.ELECTRON_BUILDER_COMPRESSION_LEVEL).toBe(level ?? '3')
     for (const call of [dmg!, zip!]) {
       expect(call[0]).toContain('--prepackaged')
-      expect(call[0]).toContain(mode === '--unsigned' ? 'unsigned-artifacts' : 'unnotarized-artifacts')
-      expect(call[3].env.DSH_DESKTOP_MACOS_SKIP_NOTARIZATION).toBe(mode === '--skip-notarization' ? '1' : '0')
-      expect(call[3].env.DSH_DESKTOP_UNSIGNED).toBe(mode === '--unsigned' ? '1' : '0')
+      expect(call[0]).toContain('unnotarized-artifacts')
+      expect(call[3].env.DSH_DESKTOP_MACOS_SKIP_NOTARIZATION).toBe('1')
+      expect(call[3].env.DSH_DESKTOP_UNSIGNED).toBe('0')
     }
   }
   expect(packageMacOSArtifacts).not.toHaveBeenCalled()
