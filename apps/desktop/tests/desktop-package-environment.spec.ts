@@ -2,8 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { loadDesktopPackageEnvironment, localMacOSPackageEnvironment, validateDesktopPackageEnvironment } from '../scripts/desktop-package-environment.mjs'
-import { resolveDesktopPolicyEnvironment } from '../scripts/desktop-policy-environment.mjs'
+import { loadDesktopPackageEnvironment, localUnsignedPackageEnvironment, validateDesktopPackageEnvironment } from '../scripts/desktop-package-environment.mjs'
 import { resolveWindowsPackageSettings } from '../scripts/windows-package-settings.mjs'
 
 const WINDOWS = { platform: 'win32', arch: 'x64' } as const
@@ -24,6 +23,25 @@ async function withDirectory(action: (directory: string) => Promise<void>): Prom
 }
 
 describe('Desktop local packaging configuration', () => {
+  it('rejects unsupported packaging platforms', () => {
+    // @ts-expect-error JavaScript callers can supply unsupported platforms.
+    expect(() => loadDesktopPackageEnvironment('freebsd', {}, '.')).toThrow('Unsupported Desktop packaging platform: freebsd')
+  })
+
+  it.each(['test', 'production'])('loads the Linux %s preset without signing files', async (preset) => {
+    await withDirectory(async (directory) => {
+      await mkdir(join(directory, 'presets'))
+      const settings = preset === 'test' ? RELEASE : { DSH_DESKTOP_APP_ID: RELEASE.DSH_DESKTOP_APP_ID,
+        DSH_DESKTOP_MANDATORY_UPDATE_PROD_ORIGIN: 'https://policy.example.com' }
+      await writeFile(join(directory, 'presets', `${preset}.env`),
+        Object.entries({ ...settings, DSH_DESKTOP_AUTO_UPDATE_ENV: preset }).map(([key, value]) => `${key}=${value}`).join('\n'))
+      const selected = loadDesktopPackageEnvironment('linux', { DSH_PACKAGING_PRESET: preset,
+        DSH_PACKAGING_CONFIG_DIR: directory, DSH_DESKTOP_UPDATE_CHANNEL: 'nightly' }, directory)
+      validateDesktopPackageEnvironment(selected, { platform: 'linux', arch: 'x64' })
+      expect(selected.DSH_DESKTOP_UPDATE_CHANNEL).toBe('nightly')
+    })
+  })
+
   it('loads file-owned compression and defaults to fast Windows archive compression', async () => {
     expect(resolveWindowsPackageSettings({}).compressionLevel).toBe(3)
     await withDirectory(async (directory) => {
@@ -109,13 +127,14 @@ describe('Desktop local packaging configuration', () => {
       DSH_DESKTOP_APP_ID: 'com.example.release', DSH_DESKTOP_UNSIGNED: '0',
       DSH_DESKTOP_AUTO_UPDATE_ENV: 'production', DSH_DESKTOP_MANDATORY_UPDATE_CONFIG: 'invalid-json',
       DSH_DESKTOP_MANDATORY_UPDATE_PROD_ORIGIN: 'https://policy.example.com',
+      DSH_DESKTOP_POLICY_MODE: 'enabled',
       DSH_DESKTOP_MACOS_SIGNING_IDENTITY: 'Release identity', CSC_LINK: 'missing.p12',
       APPLE_API_KEY: 'missing.p8', DOWNLOAD_PROD_COS_SECRET_KEY: 'unused-secret',
     }
-    const local = localMacOSPackageEnvironment(parent)
+    const local = localUnsignedPackageEnvironment(parent)
     expect(local).toEqual({
       PATH: parent.PATH, HTTPS_PROXY: parent.HTTPS_PROXY, DSH_DESKTOP_NPM_REGISTRY: parent.DSH_DESKTOP_NPM_REGISTRY,
-      DSH_DESKTOP_APP_ID: 'com.deepseek.harness', DSH_DESKTOP_POLICY_MODE: 'disabled', DSH_DESKTOP_UNSIGNED: '1',
+      DSH_DESKTOP_APP_ID: 'com.deepseek.harness', DSH_DESKTOP_UNSIGNED: '1',
     })
     expect(() => { validateDesktopPackageEnvironment(local, MACOS, { unsigned: true }) }).not.toThrow()
     expect(parent.DSH_DESKTOP_UNSIGNED).toBe('0')
@@ -227,72 +246,12 @@ describe('Desktop local packaging configuration', () => {
     })
   })
 
-  it.each(['win32', 'darwin'] as const)('requires the %s local file even when ambient configuration exists and rejects other-platform fields', async (platform) => {
+  it('requires the local file even when ambient configuration exists and rejects other-platform fields', async () => {
     await withDirectory(async (directory) => {
-      const file = platform === 'win32' ? '.env.windows' : '.env.macos'
-      const unsupported = platform === 'win32' ? 'APPLE_APP_SPECIFIC_PASSWORD' : 'DSH_DESKTOP_WINDOWS_TOKEN_PIN'
-      expect(() => loadDesktopPackageEnvironment(platform, RELEASE, directory)).toThrow(`copy ${join(directory, file)}.example`)
-      await writeFile(join(directory, file), `${unsupported}=secret-sentinel\n`)
-      expect(() => loadDesktopPackageEnvironment(platform, {}, directory)).toThrow(`unsupported setting ${unsupported}`)
-      expect(() => loadDesktopPackageEnvironment(platform, {}, directory)).not.toThrow(/secret-sentinel/u)
-    })
-  })
-
-  it.each([
-    ['win32', 'enabled'], ['win32', 'disabled'], ['darwin', 'enabled'], ['darwin', 'disabled'],
-  ] as const)('uses file-owned %s policy mode %s for unsigned package metadata', async (platform, mode) => {
-    const { createElectronBuilderConfig } = await import('../scripts/electron-builder-config.mjs')
-    await withDirectory(async (directory) => {
-      const settings = { ...POLICY, DSH_DESKTOP_APP_ID: 'com.example.file', DSH_DESKTOP_POLICY_MODE: mode }
-      await writeFile(join(directory, platform === 'win32' ? '.env.windows' : '.env.macos'),
-        Object.entries(settings).map(([name, value]) => `${name}='${value}'`).join('\n') + '\n')
-      const environment = loadDesktopPackageEnvironment(platform, {
-        DSH_DESKTOP_APP_ID: 'com.example.ambient', DSH_DESKTOP_POLICY_MODE: 'invalid',
-      }, directory)
-      expect(() => { validateDesktopPackageEnvironment(environment, { platform, arch: 'x64' }, { unsigned: true }) }).not.toThrow()
-      const config = createElectronBuilderConfig({ ...environment, DSH_DESKTOP_UNSIGNED: '1' }, platform, 'x64')
-      expect(config.appId).toBe(settings.DSH_DESKTOP_APP_ID)
-      if (mode === 'enabled') {
-        expect(config.extraMetadata).toMatchObject({
-          dshMandatoryUpdatePolicy: {
-            origin: POLICY.DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN, authentication: 'feishu-test',
-          },
-        })
-      } else {
-        expect(config.extraMetadata).not.toHaveProperty('dshMandatoryUpdatePolicy')
-      }
-    })
-  })
-
-  it.each([
-    ['win32', 'enabled'], ['win32', 'disabled'], ['darwin', 'enabled'], ['darwin', 'disabled'],
-  ] as const)('uses the machine preset policy mode %s %s without signing credentials', async (platform, mode) => {
-    await withDirectory(async (directory) => {
-      await mkdir(join(directory, 'presets'))
-      const settings = { DSH_DESKTOP_APP_ID: 'com.example.preset', DSH_DESKTOP_AUTO_UPDATE_ENV: 'test',
-        DSH_DESKTOP_POLICY_MODE: mode, ...(mode === 'enabled' ? POLICY : {}) }
-      await writeFile(join(directory, 'presets', 'test.env'),
-        Object.entries(settings).map(([name, value]) => `${name}='${value}'`).join('\n') + '\n')
-      const parent = { DSH_PACKAGING_CONFIG_DIR: directory, DSH_PACKAGING_PRESET: 'test',
-        DSH_DESKTOP_POLICY_MODE: 'invalid', dsh_desktop_policy_mode: 'invalid' }
-      const environment = loadDesktopPackageEnvironment(platform, parent, directory, { unsigned: true })
-      const target = { platform, arch: 'x64' }
-      expect(environment.DSH_DESKTOP_POLICY_MODE).toBe(mode)
-      expect(environment).not.toHaveProperty('dsh_desktop_policy_mode')
-      expect(() => { validateDesktopPackageEnvironment(environment, target, { unsigned: true }) }).not.toThrow()
-      if (mode === 'enabled') {
-        expect(resolveDesktopPolicyEnvironment(environment)).toMatchObject({
-          origin: POLICY.DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN, authentication: 'feishu-test',
-        })
-        const missingOrigin = { ...environment }
-        delete missingOrigin.DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN
-        expect(() => { validateDesktopPackageEnvironment(missingOrigin, target, { unsigned: true }) })
-          .toThrow('DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN')
-      } else {
-        expect(resolveDesktopPolicyEnvironment(environment)).toBeUndefined()
-      }
-      expect(parent.DSH_DESKTOP_POLICY_MODE).toBe('invalid')
-      expect(parent.dsh_desktop_policy_mode).toBe('invalid')
+      expect(() => loadDesktopPackageEnvironment('win32', RELEASE, directory)).toThrow(/copy .*\.env.windows.example/u)
+      await writeFile(join(directory, '.env.windows'), 'APPLE_APP_SPECIFIC_PASSWORD=secret-sentinel\n')
+      expect(() => loadDesktopPackageEnvironment('win32', {}, directory)).toThrow(/unsupported setting APPLE_APP_SPECIFIC_PASSWORD/u)
+      expect(() => loadDesktopPackageEnvironment('win32', {}, directory)).not.toThrow(/secret-sentinel/u)
     })
   })
 
@@ -318,9 +277,9 @@ describe('Desktop local packaging configuration', () => {
   })
 
   it('accepts unsigned macOS configuration without Apple or update policy settings while keeping release validation', () => {
-    const local = localMacOSPackageEnvironment({})
+    const local = localUnsignedPackageEnvironment({})
     expect(() => { validateDesktopPackageEnvironment(local, MACOS, { unsigned: true }) }).not.toThrow()
-    expect(() => { validateDesktopPackageEnvironment({ ...local, DSH_DESKTOP_POLICY_MODE: 'enabled' }, MACOS) })
+    expect(() => { validateDesktopPackageEnvironment(local, MACOS) })
       .toThrow('DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN')
     expect(() => { validateDesktopPackageEnvironment(RELEASE, MACOS) }).toThrow('DSH_DESKTOP_MACOS_SIGNING_IDENTITY')
   })

@@ -91,7 +91,7 @@ describe('desktop macOS release signature', () => {
       publish: [{
         provider: 'generic',
         url: 'https://desktop-updates.example.com/dsh-desk/0123456789abcdef0123456789abcdef/feeds/mac-arm64/',
-        channel: 'nightly',
+        channel: 'stable',
       }],
     })
     expect(typeof config.artifactBuildCompleted).toBe('function')
@@ -173,16 +173,11 @@ describe('desktop macOS release signature', () => {
     expect(config.artifactBuildCompleted({ file: '/tmp/local-unsigned.dmg' })).toBeUndefined()
   })
 
-  it.each(['arm64', 'x64'])('retains enabled mandatory-update policy in unsigned macOS %s builds', async (arch) => {
+  it.each(['arm64', 'x64'])('omits inherited mandatory-update policy in unsigned macOS %s builds', async (arch) => {
     const { createElectronBuilderConfig } = await import('../scripts/electron-builder-config.mjs')
     const config = createElectronBuilderConfig({ ...RELEASE_ENVIRONMENT, DSH_DESKTOP_TARGET_ARCH: arch,
       DSH_DESKTOP_POLICY_MODE: 'enabled', DSH_DESKTOP_UNSIGNED: '1' }, 'darwin', arch)
-    expect(config.extraMetadata).toMatchObject({
-      dshMandatoryUpdatePolicy: {
-        origin: RELEASE_ENVIRONMENT.DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN,
-        allowedAuthOrigins: ['https://login.example.com'], authentication: 'feishu-test',
-      },
-    })
+    expect(config.extraMetadata).not.toHaveProperty('dshMandatoryUpdatePolicy')
     expect(config.publish).toBeNull()
   })
 

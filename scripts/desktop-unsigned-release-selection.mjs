@@ -25,7 +25,7 @@ export function validateDesktopUnsignedReleaseTag(tag, product) {
  * @returns {void}
  */
 export function validateDesktopUnsignedPackagingSource(builderSource) {
-  if (!/target\s*:\s*\[\s*['"]nsis['"]\s*,\s*['"]zip['"]\s*\]/u.test(builderSource)) {
+  if (!/target\s*:\s*(?:unsigned\s*\?\s*)?\[\s*['"]nsis['"]\s*,\s*['"]zip['"]\s*\]/u.test(builderSource)) {
     throw new Error('Selected Desktop source does not include the Windows ZIP target; create a new tag from the current packaging commit')
   }
 }
